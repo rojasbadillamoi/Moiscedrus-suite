@@ -5459,6 +5459,24 @@ class PestanaImagen(QWidget):
             self.combo_especie.setCurrentText(self._especie_activa)
         self.combo_especie.blockSignals(False)
 
+    def _guardar_perfiles_especie(self):
+        """Guarda los perfiles y AVISA si no se pudo.
+
+        Antes el fallo se tragaba y solo quedaba en el registro: el usuario
+        afinaba una especie, pulsaba guardar, no veía nada raro y al reiniciar
+        el perfil no estaba. Si falla hay que decirlo, porque es trabajo suyo
+        el que se pierde.
+        """
+        from modulo_autodeteccion import guardar_perfiles, RUTA_PERFILES
+        try:
+            guardar_perfiles(self._perfiles_especie)
+        except Exception as exc:
+            QMessageBox.warning(
+                self, "No se pudo guardar el perfil de especie",
+                f"El perfil quedó activo en esta sesión, pero no se pudo "
+                f"escribir en disco, así que se perderá al cerrar DPI.\n\n"
+                f"Archivo: {RUTA_PERFILES}\n{exc}")
+
     def _al_cambiar_especie(self, nombre: str):
         if nombre in self._perfiles_especie:
             self._especie_activa = nombre
@@ -5469,7 +5487,7 @@ class PestanaImagen(QWidget):
         dlg = DialogoEspecie(self._especie_activa, perfil, self)
         if dlg.exec():
             self._perfiles_especie[self._especie_activa] = dlg.obtener_perfil()
-            guardar_perfiles(self._perfiles_especie)
+            self._guardar_perfiles_especie()
 
     def _nueva_especie(self):
         """Crea un perfil de especie nuevo a partir del nombre que ingrese el usuario."""
@@ -5544,7 +5562,7 @@ class PestanaImagen(QWidget):
         if banda_nueva != perfil.get("banda_px", 5):
             perfil["banda_px"] = banda_nueva
             self._perfiles_especie[self._especie_activa] = perfil
-            guardar_perfiles(self._perfiles_especie)
+            self._guardar_perfiles_especie()
             dist, intens = extraer_perfil(
                 imagen_bgr, p1, p2,
                 canal=perfil.get("canal", "gray"),
