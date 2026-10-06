@@ -34,27 +34,22 @@ def crear_splash(app):
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.fillRect(0, 0, W, H, QColor("#2b2b2b"))
 
-    # Ícono centrado (200px)
-    ico_path = _ruta_recurso("dpi_icon.ico")
-    if os.path.exists(ico_path):
-        ico_pix = QPixmap(ico_path)
-        if not ico_pix.isNull():
-            s = ico_pix.scaled(200, 200,
-                               Qt.AspectRatioMode.KeepAspectRatio,
-                               Qt.TransformationMode.SmoothTransformation)
-            p.drawPixmap((W - s.width()) // 2, 25, s)
+    # Ícono centrado (200px), tomando la mayor resolución interna del .ico
+    from constantes import APP_NOMBRE, APP_SUITE, VERSION, pixmap_icono
+    s = pixmap_icono(200)
+    if not s.isNull():
+        p.drawPixmap((W - s.width()) // 2, 25, s)
 
     # Subtítulo
     p.setPen(QColor(255, 200, 150, 200))
     p.setFont(QFont("Arial", 12))
     p.drawText(0, 245, W, 20, Qt.AlignmentFlag.AlignCenter,
-               "Dendro Pixel Interface")
+               f"{APP_NOMBRE} {VERSION}")
 
     # Suite
     p.setPen(QColor(150, 150, 150, 140))
     p.setFont(QFont("Arial", 9))
-    p.drawText(0, 268, W, 18, Qt.AlignmentFlag.AlignCenter,
-               "MoiCedrus Dendrochronological Suite")
+    p.drawText(0, 268, W, 18, Qt.AlignmentFlag.AlignCenter, APP_SUITE)
 
     # Barra inferior
     p.fillRect(0, H - 28, W, 28, QColor(0, 0, 0, 100))
@@ -82,10 +77,15 @@ def main():
     from PyQt6.QtWidgets import QApplication
     from PyQt6.QtGui import QIcon
 
+    from constantes import icono_app, ruta_icono
     app = QApplication(sys.argv)
-    ico_path = _ruta_recurso("dpi_icon.ico")
-    if os.path.exists(ico_path):
-        app.setWindowIcon(QIcon(ico_path))
+    if ruta_icono():
+        app.setWindowIcon(icono_app())
+    # Identificador de escritorio. En Wayland el compositor no puede leer el
+    # ícono desde la ventana como hacía X11: busca un archivo .desktop cuyo
+    # nombre coincida con este identificador y saca el ícono de ahí. Sin esta
+    # línea el ícono sale en la ventana pero no en el dock.
+    app.setDesktopFileName("moicedrus-dpi")
 
     splash = crear_splash(app)
 

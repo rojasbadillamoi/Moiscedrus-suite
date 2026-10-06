@@ -30,6 +30,9 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QPen, QColor
 
+import json_seguro as _js
+import estilos_graficos as _gr
+
 import pyqtgraph as pg
 
 logger = logging.getLogger(__name__)
@@ -67,10 +70,12 @@ def cargar_perfiles() -> dict:
 
 
 def guardar_perfiles(perfiles: dict):
+    # Escritura atómica: species_profiles.json es configuración que el usuario
+    # fue afinando por especie, y perderla por un guardado a medias lo obliga
+    # a rehacer ese trabajo a mano.
     try:
-        with open(RUTA_PERFILES, "w", encoding="utf-8") as f:
-            json.dump(perfiles, f, indent=2, ensure_ascii=False)
-    except OSError as exc:
+        _js.guardar_json(RUTA_PERFILES, perfiles)
+    except Exception as exc:
         logger.error("No se pudo guardar species_profiles.json: %s", exc)
 
 
@@ -369,6 +374,7 @@ class DialogoPreviewDeteccion(QDialog):
 
         # Gráfico del perfil
         self._plot = pg.PlotWidget(title="Perfil de intensidad a lo largo del radio")
+        _gr.aplicar_a_pyqtgraph(self._plot)
         self._plot.showGrid(x=True, y=True, alpha=0.3)
         self._plot.setLabel("bottom", "Distancia (mm)")
         self._plot.setLabel("left",   "Intensidad")

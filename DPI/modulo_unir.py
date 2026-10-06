@@ -32,11 +32,12 @@ from PyQt6.QtGui import QFont, QColor, QBrush
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QListWidget, QListWidgetItem, QFileDialog, QMessageBox,
-    QComboBox, QFrame, QLineEdit, QGroupBox, QRadioButton,
+    QComboBox, QFrame, QLineEdit, QGroupBox, QRadioButton, QCheckBox,
     QButtonGroup, QApplication,
 )
 
 from modulo_codatacion import leer_tucson_multi
+from estilos import SECUNDARIO_QSS, color_secundario
 from constantes import (
     TUCSON_MAX_CHARS_ID, TUCSON_VALOR_FIN, TUCSON_VALOR_999,
     TUCSON_DIVISOR,
@@ -62,6 +63,44 @@ def _clave_orden_natural(texto: str) -> list:
     """
     partes = re.split(r'(\d+)', texto)
     return [int(p) if p.isdigit() else p.lower() for p in partes]
+
+
+def clave_codigo_dendro(codigo: str) -> tuple:
+    """Ordena códigos dendrocronológicos por sitio, árbol y radio.
+
+    Un código como QLH107A se lee como tres cosas distintas, no como una
+    cadena: el SITIO (QLH), el número de ÁRBOL (107) y el RADIO o dígito
+    verificador (A). Ordenar alfabéticamente mezcla los tres y produce
+    secuencias como COS1, COS10, COS2; ordenar solo por número natural pone
+    juntos radios de árboles distintos cuando los sufijos difieren en largo.
+
+    Esta clave separa las tres partes y ordena por sitio, después por número
+    de árbol como NÚMERO, y por último por radio. Así QLH107A, QLH107B,
+    QLH108A quedan en el orden en que uno los mira en la mesa.
+
+    Casos que cubre:
+      QLH107A   -> ('QLH', 107, 'A')          radio simple
+      COS300    -> ('COS', 300, '')           sin radio
+      QLP006bA  -> ('QLP', 6, 'BA')           radio compuesto
+      SAN001C_2 -> ('SAN', 1, 'C_2')          renombrado por duplicado
+      raro-01   -> ('RARO-', 1, '')           cualquier prefijo con símbolos
+
+    Si el código no trae número, cae al final del grupo de su sitio, con el
+    resto ordenado de forma natural.
+    """
+    txt = str(codigo).strip()
+    m = re.match(r"^(.*?)(\d+)(.*)$", txt)
+    if not m:
+        return (txt.upper(), 10 ** 9, "", _clave_orden_natural(txt))
+    prefijo, numero, sufijo = m.group(1), int(m.group(2)), m.group(3)
+    return (prefijo.upper(), numero, sufijo.upper(),
+            _clave_orden_natural(txt))
+
+
+def ordenar_series(series_dict: dict) -> dict:
+    """Devuelve el mismo diccionario con las series ordenadas por código."""
+    return {k: series_dict[k]
+            for k in sorted(series_dict, key=clave_codigo_dendro)}
 
 
 # =============================================================================
@@ -330,7 +369,7 @@ class DialogoUnirRwl(QDialog):
             "sobre la lista o usar el botón para agregarlos."
         )
         descripcion.setWordWrap(True)
-        descripcion.setStyleSheet("color: #888; font-style: italic;")
+        descripcion.setStyleSheet(f"color: {SECUNDARIO_QSS}; font-style: italic;")
         layout.addWidget(descripcion)
 
         # ── Sección: lista de archivos ─────────────────────────────────────
@@ -389,6 +428,18 @@ class DialogoUnirRwl(QDialog):
             "Combinar valores por año (promediar) — útil si son re-mediciones")
         self.grupo_radio_dup.addButton(self.rb_combinar)
         v_dup.addWidget(self.rb_combinar)
+
+        v_dup.addSpacing(6)
+        self.chk_ordenar = QCheckBox(
+            "Ordenar las series por código (sitio, número de árbol, radio)")
+        self.chk_ordenar.setChecked(True)
+        self.chk_ordenar.setToolTip(
+            "Reordena la salida como QLH107A, QLH107B, QLH108A…\n\n"
+            "Sirve también para ordenar un archivo YA UNIDO: cárgalo solo y\n"
+            "vuelve a exportarlo con esta casilla marcada.\n\n"
+            "Sin marcar, las series salen en el orden en que aparecen en los\n"
+            "archivos de entrada.")
+        v_dup.addWidget(self.chk_ordenar)
 
         layout.addWidget(grupo_dup)
 
@@ -599,7 +650,8 @@ class DialogoUnirRwl(QDialog):
             linea3 = (f"<br>⚠ <b>{len(ids_duplicados)} ID{'s' if len(ids_duplicados) != 1 else ''} "
                       f"duplicado{'s' if len(ids_duplicados) != 1 else ''}</b> "
                       f"entre archivos: <i>{preview}{extras}</i>")
-            linea3 += "<br><span style='color:#888'>Se aplicará la estrategia seleccionada abajo.</span>"
+            linea3 += (f"<br><span style='color:{color_secundario()}'>"
+                       "Se aplicará la estrategia seleccionada abajo.</span>")
         else:
             linea3 = "<br>✓ Sin conflictos de IDs duplicados."
 
@@ -816,4 +868,7 @@ class DialogoUnirRwl(QDialog):
                     combinado.index.name = "Anio"
                     resultado[sid] = combinado
 
+        if getattr(self, "chk_ordenar", None) is not None \
+                and self.chk_ordenar.isChecked():
+            resultado = ordenar_series(resultado)
         return resultado

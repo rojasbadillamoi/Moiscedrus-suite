@@ -16,6 +16,7 @@ import copy
 
 import cv2
 import numpy as np
+import modulo_transformacion as _tr
 import pandas as pd
 import pyqtgraph as pg
 from PIL import Image
@@ -38,6 +39,9 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QSettings, QEvent
 
+from estilos import SECUNDARIO_QSS, color_secundario
+import json_seguro as _js
+import estilos_graficos as _gr
 from modulo_codatacion import leer_archivo_tucson, leer_wid
 from modulo_autodeteccion import (
     cargar_perfiles, guardar_perfiles,
@@ -99,6 +103,47 @@ MODO_SELECCIONAR = 12  # Seleccionar múltiples anillos para borrar/convertir
 #   "espacio"    → tramo del quiebre intra-anillo (amarillo, NO suma, NO cierra)
 #   "quiebre_ini"→ inicio de quiebre (azul, SUMA distancia, NO cierra anillo)
 #   "ew_lw"      → límite earlywood/latewood (suma, NO cierra)
+
+def _escribir_excel(df, ruta: str):
+    """Escribe un DataFrame a .xlsx eligiendo un motor disponible.
+
+    pandas necesita un "engine" externo para Excel (openpyxl o xlsxwriter).
+    Si no especifica engine y ninguno está instalado, lanza el críptico
+    "No engine for filetype: 'xlsx'". Aquí elegimos el primero disponible y,
+    si falta, damos un mensaje accionable.
+    """
+    import importlib.util
+    for engine in ("openpyxl", "xlsxwriter"):
+        if importlib.util.find_spec(engine) is not None:
+            df.to_excel(ruta, index=False, engine=engine)
+            return
+    raise RuntimeError(
+        "Para exportar a Excel (.xlsx) falta el módulo 'openpyxl'.\n\n"
+        "Instálalo con:  pip install openpyxl\n\n"
+        "Como alternativa, exporta en CSV o TXT, que no requieren módulos "
+        "adicionales.")
+
+
+def _asegurar_extension(ruta: str, filtro: str) -> str:
+    """Garantiza que la ruta tenga una extensión coherente con el filtro
+    elegido en el diálogo de guardado.
+
+    El diálogo NO nativo de Qt (DontUseNativeDialog) no siempre agrega la
+    extensión automáticamente: si el usuario escribe solo el nombre, el
+    archivo se guarda SIN extensión y los programas no lo reconocen (aunque
+    el contenido sea correcto, p. ej. un .xlsx sin extensión se ve como un
+    .zip). Esta función extrae las extensiones del filtro y agrega la
+    primera si falta.
+    """
+    import re
+    exts = re.findall(r"\*(\.[A-Za-z0-9]+)", filtro or "")
+    if not exts:
+        return ruta
+    ruta_lower = ruta.lower()
+    if any(ruta_lower.endswith(e.lower()) for e in exts):
+        return ruta  # ya tiene una extensión válida del filtro
+    return ruta + exts[0]
+
 
 def _es_salto_real(val) -> bool:
     """True solo si el segmento es un salto que rompe la cuenta."""
@@ -174,6 +219,7 @@ class ExportadorDendro:
         if not ruta:
             return
 
+        ruta = _asegurar_extension(ruta, fmt)
         _ultima_carpeta(ruta)
 
         try:
@@ -231,7 +277,7 @@ class ExportadorDendro:
         if formato == "csv":
             df.to_csv(ruta, index=False)
         else:
-            df.to_excel(ruta, index=False)
+            _escribir_excel(df, ruta)
 
     def _exportar_tucson_ewlw(self, id_serie: str, anios: list,
                                 anchos_ewlw: list, ruta_base: str):
@@ -1589,21 +1635,48 @@ class VistaInteractiva(QGraphicsView):
                 anio = (anio_corteza - anillos_validos + 1) if i > 0 else anio_corteza
             anio_a_idx[anio] = i
 
+        escala = self._escala_vista()
         for anio, tipo in self.anomalias.items():
             idx = anio_a_idx.get(anio)
             if idx is None:
                 continue
             coord = self.coordenadas_anillos[idx]
             color = TIPOS_ANOMALIA.get(tipo, ("", "", "#CC0000"))[2]
-            p1, p2 = self._perp_tick(self.coordenadas_anillos, idx, largo_px_pantalla=22.0)
-            dpi = self._pixeles_por_mm * MM_POR_PULGADA
-            grosor_anom = max(2.0, min(6.0, 3.0 * dpi / 2400.0))
-            pen = QPen(QColor(color))
-            pen.setCosmetic(True); pen.setWidthF(grosor_anom)
-            item = self.scene().addLine(p1[0], p1[1], p2[0], p2[1], pen)
             etiqueta_tipo = TIPOS_ANOMALIA.get(tipo, ("", tipo, ""))[1]
+
+            # 1) Línea perpendicular LARGA y GRUESA, con borde oscuro detrás
+            #    para que contraste sobre la madera a cualquier zoom. El largo
+            #    es en píxeles de pantalla (constante con el zoom) y el ancho
+            #    es cosmético (constante en pantalla).
+            p1, p2 = self._perp_tick(self.coordenadas_anillos, idx,
+                                     largo_px_pantalla=48.0)
+            pen_borde = QPen(QColor("#000000"))
+            pen_borde.setCosmetic(True); pen_borde.setWidthF(8.0)
+            item_borde = self.scene().addLine(p1[0], p1[1], p2[0], p2[1], pen_borde)
+            item_borde.setZValue(9)
+            item_borde.setToolTip(f"{anio}: {etiqueta_tipo}")
+            self._items_anomalias.append(item_borde)
+
+            pen = QPen(QColor(color))
+            pen.setCosmetic(True); pen.setWidthF(4.0)
+            item = self.scene().addLine(p1[0], p1[1], p2[0], p2[1], pen)
+            item.setZValue(11)
             item.setToolTip(f"{anio}: {etiqueta_tipo}")
             self._items_anomalias.append(item)
+
+            # 2) Marcador circular relleno sobre el punto del anillo, con
+            #    borde blanco para destacar. Radio constante en pantalla
+            #    (≈9 px) usando la escala vista→pantalla.
+            r = 9.0 * escala
+            cx, cy = coord
+            pen_circ = QPen(QColor("#ffffff"))
+            pen_circ.setCosmetic(True); pen_circ.setWidthF(2.5)
+            brush = QBrush(QColor(color))
+            circ = self.scene().addEllipse(
+                cx - r, cy - r, 2 * r, 2 * r, pen_circ, brush)
+            circ.setZValue(12)
+            circ.setToolTip(f"{anio}: {etiqueta_tipo}")
+            self._items_anomalias.append(circ)
 
     def _crear_marcador_decada(
         self,
@@ -4219,7 +4292,7 @@ class PestanaImagen(QWidget):
         self._btn_toggle_barra.setFixedHeight(18)
         self._btn_toggle_barra.setStyleSheet(
             "QPushButton{font-size:10px; padding:0px 6px; border:none; "
-            "color:#888; background:transparent;}"
+            f"color:{SECUNDARIO_QSS}; background:transparent;}}"
             "QPushButton:hover{color:white; background:#555;}"
         )
         self._btn_toggle_barra.setToolTip("Mostrar/ocultar barra de herramientas (Ctrl+H)")
@@ -4675,8 +4748,17 @@ class PestanaImagen(QWidget):
         self.btn_autodetect.hide()  # Se agrega desde main_anillos a barra_top
 
         self.btn_exportar = QPushButton("💾 Exp")
+        self.btn_exportar.setToolTip(
+            "Exportar la medición (Tucson / Excel / CSV / .pos CooRecorder)")
         self.btn_exportar.clicked.connect(self._ejecutar_exportacion)
         barra.addWidget(self.btn_exportar)
+
+        self.btn_exportar_anom = QPushButton("🔖 Anom")
+        self.btn_exportar_anom.setToolTip(
+            "Exportar las anomalías a un archivo separado (CSV/TSV) para "
+            "manejarlas en R u otros programas")
+        self.btn_exportar_anom.clicked.connect(self._exportar_anomalias)
+        barra.addWidget(self.btn_exportar_anom)
 
         return barra
 
@@ -4715,7 +4797,7 @@ class PestanaImagen(QWidget):
         self._btn_toggle_grafico.setFixedHeight(18)
         self._btn_toggle_grafico.setStyleSheet(
             "QPushButton{font-size:10px; padding:0px 6px; border:none; "
-            "color:#888; background:transparent;}"
+            f"color:{SECUNDARIO_QSS}; background:transparent;}}"
             "QPushButton:hover{color:white; background:#555;}"
         )
         self._btn_toggle_grafico.setToolTip("Mostrar/ocultar panel de gráfico (Ctrl+G)")
@@ -4768,8 +4850,12 @@ class PestanaImagen(QWidget):
         # ── Fila de referencia + controles ───────────────────────────────
         fila_maestra = QHBoxLayout()
         fila_maestra.addWidget(QLabel("<b>Referencia:</b>"))
-        self.btn_cargar_maestra = QPushButton("📂 .rwl / .txt")
-        self.btn_cargar_maestra.setToolTip("Cargar serie de referencia en formato Tucson")
+        self.btn_cargar_maestra = QPushButton("📂 Cargar referencia")
+        self.btn_cargar_maestra.setToolTip(
+            "Cargar serie o cronología de referencia.\n\n"
+            "Acepta Tucson (.rwl, .txt), compacto, CooRecorder (.wid) y\n"
+            "formatos de dos columnas (año + valor) en .txt, .csv, .xlsx\n"
+            "y .ods — el mismo formato en que DPI exporta las cronologías.")
         self.btn_cargar_maestra.clicked.connect(self._cargar_serie_maestra)
         self.btn_cargar_wid = QPushButton("📂 .wid")
         self.btn_cargar_wid.setToolTip("Cargar cronología CooRecorder (.wid)")
@@ -4777,7 +4863,7 @@ class PestanaImagen(QWidget):
             "background-color:#5bc0de; color:white; font-weight:bold;")
         self.btn_cargar_wid.clicked.connect(self._cargar_serie_wid)
         self.lbl_nombre_maestra = QLabel("Ninguna")
-        self.lbl_nombre_maestra.setStyleSheet("color:#aaaaaa;")
+        self.lbl_nombre_maestra.setStyleSheet(f"color:{SECUNDARIO_QSS};")
         fila_maestra.addWidget(self.btn_cargar_maestra)
         fila_maestra.addWidget(self.btn_cargar_wid)
         fila_maestra.addWidget(self.lbl_nombre_maestra)
@@ -4827,6 +4913,16 @@ class PestanaImagen(QWidget):
         )
         self.spin_ventana_r.valueChanged.connect(self._actualizar_grafico_rt)
         fila_maestra.addWidget(self.spin_ventana_r)
+
+        fila_maestra.addSpacing(12)
+        fila_maestra.addWidget(QLabel("Correlación:"))
+        # Selector de método. Antes esta pestaña usaba siempre diferencias-log
+        # mientras que Co-Datación usaba el método de COFECHA, así que el mismo
+        # par de series daba r distintas en cada pestaña sin aviso alguno.
+        self.combo_metodo_corr = _tr.crear_selector(self, _tr.DIFFLOG)
+        self.combo_metodo_corr.currentIndexChanged.connect(
+            self._actualizar_grafico_rt)
+        fila_maestra.addWidget(self.combo_metodo_corr)
 
         fila_maestra.addStretch()
 
@@ -4883,6 +4979,7 @@ class PestanaImagen(QWidget):
 
         # ── Gráfico de series ─────────────────────────────────────────────
         self.grafico_unif = pg.PlotWidget()
+        _gr.aplicar_a_pyqtgraph(self.grafico_unif)
         self.grafico_unif.showGrid(x=True, y=True, alpha=0.3)
         self.grafico_unif.setLabel("bottom", "Año")
         self.grafico_unif.setLabel("left",   "Ancho (mm)")
@@ -4891,6 +4988,15 @@ class PestanaImagen(QWidget):
         self._series_ocultas: set[str] = set()
         self._legend.scene().sigMouseClicked.connect(self._clic_leyenda)
         layout.addWidget(self.grafico_unif)
+
+        # Controles de zoom, los mismos de Co-Datación: zoom por área,
+        # ensanchar/comprimir el eje X y ver todo. En series largas son
+        # imprescindibles para poder mirar el detalle año a año.
+        try:
+            from modulo_codatacion import _crear_barra_zoom
+            layout.addWidget(_crear_barra_zoom(self.grafico_unif))
+        except Exception as _e:
+            print("No se pudo agregar la barra de zoom:", _e)
 
         # ── Crosshair interactivo: línea vertical + etiqueta de año ────────
         from pyqtgraph import InfiniteLine, TextItem, SignalProxy
@@ -4947,6 +5053,44 @@ class PestanaImagen(QWidget):
     # Carga de imagen
     # -------------------------------------------------------------------------
 
+    def _mostrar_aviso_dpi(self, titulo: str, texto: str):
+        """Muestra un aviso de DPI NO modal y con autocierre.
+
+        Crítico: NO usa QMessageBox.information() (que llama exec() y es
+        modal). Un diálogo modal disparado por QTimer durante la carga de
+        imágenes —que usa processEvents() y abre las siguientes en cola—
+        anida un bucle de eventos que re-entra en la carga y CONGELA el
+        programa al abrir varias imágenes a la vez.
+
+        Este aviso:
+          • Es no modal: se muestra con show() y no bloquea el bucle.
+          • Se guarda en una lista para que el GC no lo elimine.
+          • Se cierra solo a los 7 segundos (o cuando el usuario pulsa OK).
+        """
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(titulo)
+        box.setText(texto)
+        box.setTextFormat(Qt.TextFormat.RichText)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.setWindowModality(Qt.WindowModality.NonModal)
+
+        if not hasattr(self, "_avisos_no_modales"):
+            self._avisos_no_modales = []
+        self._avisos_no_modales.append(box)
+        box.finished.connect(
+            lambda _=None, b=box: (
+                self._avisos_no_modales.remove(b)
+                if b in self._avisos_no_modales else None))
+
+        box.show()
+        # Autocierre no bloqueante. El timer se parenta al box para que
+        # muera junto con él si el usuario lo cierra antes.
+        timer = QTimer(box)
+        timer.setSingleShot(True)
+        timer.timeout.connect(box.close)
+        timer.start(7000)
+
     def _cargar_imagen(self, ruta: str):
         import time
         t0 = time.perf_counter()
@@ -4956,12 +5100,13 @@ class PestanaImagen(QWidget):
             self.vista.pixeles_por_mm = dpi_detectado / MM_POR_PULGADA
             self._dpi_modo = "auto"
             msg_escala = f"Resolución detectada: {dpi_detectado:.0f} DPI."
-            # Aviso informativo (no bloqueante) al usuario sobre el DPI
-            # detectado y cómo cambiarlo si lo necesita. Se usa
-            # QTimer.singleShot para que aparezca DESPUÉS de que la
-            # imagen termine de cargar y la ventana esté visible.
-            QTimer.singleShot(800, lambda d=dpi_detectado: QMessageBox.information(
-                self, "Resolución detectada",
+            # Aviso NO modal (ver _mostrar_aviso_dpi). Se difiere 800 ms para
+            # que aparezca tras cargar la imagen. NUNCA usar un QMessageBox
+            # modal aquí: al abrir varias imágenes en cola, el exec() modal
+            # anida un bucle de eventos que re-entra en la carga de la
+            # siguiente imagen y congela el programa.
+            QTimer.singleShot(800, lambda d=dpi_detectado: self._mostrar_aviso_dpi(
+                "Resolución detectada",
                 f"Se detectaron automáticamente <b>{d:.0f} DPI</b> "
                 f"desde los metadatos de la imagen.<br><br>"
                 f"Si necesitas cambiar este valor, puedes hacerlo desde "
@@ -4971,11 +5116,12 @@ class PestanaImagen(QWidget):
             self.vista.pixeles_por_mm = PIXELES_POR_MM_DEFECTO
             self._dpi_modo = "default"
             msg_escala = f"DPI no detectado. Asumiendo {DPI_DEFECTO} DPI por defecto."
-            QTimer.singleShot(500, lambda: QMessageBox.information(
-                self, "Aviso de Resolución",
-                f"No se detectaron DPI en los metadatos.\n\nSe usará {DPI_DEFECTO} DPI por defecto.\n\n"
+            QTimer.singleShot(500, lambda: self._mostrar_aviso_dpi(
+                "Aviso de Resolución",
+                f"No se detectaron DPI en los metadatos.<br><br>"
+                f"Se usará <b>{DPI_DEFECTO} DPI</b> por defecto.<br><br>"
                 f"Si conoces el DPI real del escáner, puedes configurarlo "
-                f"desde Herramientas → 📐 DPI.",
+                f"desde <b>Herramientas → 📐 DPI</b>.",
             ))
  
         print("[CARGA] DPI detectado en %.2fs", time.perf_counter() - t0)
@@ -5470,7 +5616,14 @@ class PestanaImagen(QWidget):
             for i in range(n):
                 anio = (a_med + i) if med_a_cor else (a_med + n - 1 - i)
                 self.datos_medidos[i]["anio"] = anio
-            anio_corteza = self.datos_medidos[-1]["anio"]
+            # La corteza es el ÚLTIMO punto medido solo si la dirección es
+            # médula→corteza; si es corteza→médula, la corteza es el PRIMER
+            # punto medido. Antes se asumía siempre datos_medidos[-1], lo que
+            # ponía en el spinbox de corteza el año de la MÉDULA cuando la
+            # dirección era corteza→médula, y las etiquetas de la imagen
+            # (que usan el spinbox de corteza) corrían hacia el pasado.
+            anio_corteza = (self.datos_medidos[-1]["anio"] if med_a_cor
+                            else self.datos_medidos[0]["anio"])
             self.spin_corteza.setValue(anio_corteza)
         else:  # ancla == "corteza"
             a_cor = self.spin_corteza.value()
@@ -5547,7 +5700,8 @@ class PestanaImagen(QWidget):
         carpeta = _ultima_carpeta()
         ruta, _ = QFileDialog.getOpenFileName(
             self, "Cargar Serie de Referencia", carpeta,
-            "Archivos Dendro (*.rwl *.txt *.cat *.cmp *.pos);;Todos (*.*)",
+            "Series y cronologías (*.rwl *.txt *.cat *.cmp *.pos *.wid "
+            "*.csv *.tsv *.xlsx *.xls *.ods);;Todos (*.*)",
             options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
@@ -5560,6 +5714,13 @@ class PestanaImagen(QWidget):
             self.lbl_nombre_maestra.setStyleSheet("color:#5cb85c;")
             self.btn_eliminar_maestra.setEnabled(True)
             self._actualizar_grafico_rt()
+
+            # Seleccionar la referencia recién cargada como maestra. Sin esto
+            # el combo conservaba la selección anterior (normalmente una serie
+            # interna), así que las correlaciones y sus fondos de color se
+            # seguían calculando contra esa y no contra la referencia — daba la
+            # impresión de que cargarla no hacía nada.
+            self._seleccionar_maestra_externa()
             _ultima_carpeta(ruta)
         except (ValueError, OSError) as exc:
             QMessageBox.warning(self, "Error", f"No se pudo leer la referencia:\n{exc}")
@@ -5593,7 +5754,7 @@ class PestanaImagen(QWidget):
         self.serie_maestra = None
         self.nombre_maestra = "Ninguna"
         self.lbl_nombre_maestra.setText("Ninguna")
-        self.lbl_nombre_maestra.setStyleSheet("color:#aaaaaa;")
+        self.lbl_nombre_maestra.setStyleSheet(f"color:{SECUNDARIO_QSS};")
         self.btn_eliminar_maestra.setEnabled(False)
         # Limpiar items del gráfico que referenciaban la externa
         self._plot_items = {k: v for k, v in getattr(self, "_plot_items", {}).items()
@@ -5766,16 +5927,28 @@ class PestanaImagen(QWidget):
             return [0.0] * len(valores)
         return ((arr - arr.mean()) / std).tolist()
 
+    def metodo_correlacion(self) -> str:
+        """Método de transformación elegido en el selector de la barra."""
+        combo = getattr(self, "combo_metodo_corr", None)
+        if combo is None:
+            return _tr.DIFFLOG
+        return combo.currentData() or _tr.DIFFLOG
+
+    def _transformar_corr(self, anios, anchos):
+        """Aplica al par (años, anchos) la transformación seleccionada."""
+        s = pd.Series(anchos, index=anios).clip(lower=0.01)
+        return _tr.transformar(s, self.metodo_correlacion())
+
     def _r_global(self, anios_a, anchos_a, anios_b, anchos_b):
-        """r de Pearson sobre diferencias log en el overlap completo."""
+        """r de Pearson en el solape completo, con el método seleccionado."""
         if len(anios_a) < 5 or len(anios_b) < 5:
             return None
-        sa = pd.Series(anchos_a, index=anios_a).clip(lower=0.01)
-        sb = pd.Series(anchos_b, index=anios_b).clip(lower=0.01)
-        da = np.log(sa).diff().dropna()
-        db = np.log(sb).diff().dropna()
+        da = self._transformar_corr(anios_a, anchos_a)
+        db = self._transformar_corr(anios_b, anchos_b)
         idx = da.index.intersection(db.index)
         if len(idx) < 5:
+            return None
+        if np.std(da[idx].values) < 1e-12 or np.std(db[idx].values) < 1e-12:
             return None
         r = np.corrcoef(da[idx].values, db[idx].values)[0, 1]
         return None if np.isnan(r) else float(r)
@@ -5796,10 +5969,8 @@ class PestanaImagen(QWidget):
         if len(anios_a) < MIN_VENTANA or len(anios_b) < MIN_VENTANA:
             return [], []
 
-        sa = pd.Series(anchos_a, index=anios_a).clip(lower=0.01)
-        sb = pd.Series(anchos_b, index=anios_b).clip(lower=0.01)
-        da = np.log(sa).diff().dropna()
-        db = np.log(sb).diff().dropna()
+        da = self._transformar_corr(anios_a, anchos_a)
+        db = self._transformar_corr(anios_b, anchos_b)
         overlap = sorted(da.index.intersection(db.index))
         n_ov = len(overlap)
         if n_ov < MIN_VENTANA:
@@ -5834,6 +6005,16 @@ class PestanaImagen(QWidget):
                 k += paso
 
         return años_centro, r_vals
+
+    def _seleccionar_maestra_externa(self):
+        """Apunta el combo de maestra a la referencia externa cargada."""
+        if not getattr(self, "nombre_maestra", None):
+            return
+        idx = self.combo_maestra.findText(f"↑ Ext: {self.nombre_maestra}")
+        if idx >= 0 and self.combo_maestra.currentIndex() != idx:
+            # currentIndexChanged ya está conectado a _actualizar_grafico_rt,
+            # así que basta con cambiar el índice.
+            self.combo_maestra.setCurrentIndex(idx)
 
     def _actualizar_combo_maestra(self, entradas, nombre_maestra_ext):
         """Actualiza el combo selector de maestra con las series disponibles."""
@@ -5886,13 +6067,11 @@ class PestanaImagen(QWidget):
             if r >= 0.15:  return "#f0ad4e"
             return "#d9534f"
 
-        # Preparar diff-log de la maestra
-        sb_m = pd.Series(anchos_m, index=anios_m).clip(lower=0.01)
-        db_m = np.log(sb_m).diff().dropna()
+        # Maestra transformada con el método seleccionado
+        db_m = self._transformar_corr(anios_m, anchos_m)
 
         for nombre, anios, anchos, color, *_ in entradas:
-            sa = pd.Series(anchos, index=anios).clip(lower=0.01)
-            da = np.log(sa).diff().dropna()
+            da = self._transformar_corr(anios, anchos)
             overlap = sorted(da.index.intersection(db_m.index))
             if len(overlap) < 5:
                 continue
@@ -6008,7 +6187,7 @@ class PestanaImagen(QWidget):
             partes_total.append(
                 f"<span style='color:{color}'><b>{nombre}</b></span>"
                 f"&nbsp;<span style='color:{c}'>{sym}&nbsp;r={val}</span>"
-                f"&nbsp;<span style='color:#666666'>({n_ov} años)</span>"
+                f"&nbsp;<span style='color:{color_secundario()}'>({n_ov} años)</span>"
             )
 
         self.lbl_r_total.setText("&nbsp;&nbsp;&nbsp;".join(partes_total))
@@ -6028,12 +6207,12 @@ class PestanaImagen(QWidget):
                     r_v = float(np.mean(res[1]))
                     c = _col(r_v)
                     celdas.append(
-                        f"<span style='color:#888888'>{v}a:</span>"
+                        f"<span style='color:{color_secundario()}'>{v}a:</span>"
                         f"<span style='color:{c}'>&nbsp;{r_v:+.2f}</span>"
                     )
                 else:
                     celdas.append(
-                        f"<span style='color:#888888'>{v}a:&nbsp;—</span>"
+                        f"<span style='color:{color_secundario()}'>{v}a:&nbsp;—</span>"
                     )
             lineas_ventana.append("&nbsp;&nbsp;".join(celdas))
 
@@ -6245,12 +6424,23 @@ class PestanaImagen(QWidget):
         self._dibujar_segmentos_correlacion(pw, entradas_corr, maestra)
         self._actualizar_correlaciones_texto(entradas_corr, maestra)
 
-        # Autoescala forzada: reactivar auto-range y disparar refresco,
-        # así al cambiar de maestra el eje Y se reajusta solo. Antes
-        # `autoRange()` no siempre se aplicaba si el usuario había hecho
-        # pan/zoom manual previo (la viewbox quedaba en modo manual).
-        pw.getViewBox().enableAutoRange()
-        pw.getViewBox().autoRange()
+        # ── Encuadre del gráfico ────────────────────────────────────────
+        # Antes se forzaba autoRange() en CADA llamada. Como esta función se
+        # dispara con cada anillo medido, el zoom se reiniciaba de continuo y
+        # el eje X terminaba abarcando la unión de todas las series (p. ej.
+        # 0-2024 con una serie flotante y una cronología reciente), dejando
+        # todo apelotonado en un extremo.
+        #
+        # Ahora el encuadre se recalcula SOLO cuando cambia el conjunto de
+        # series dibujadas (se carga o se quita una) o cuando el usuario lo
+        # pide con el botón. Medir anillos ya no mueve la vista.
+        firma = tuple(sorted(self._plot_items.keys()))
+        if getattr(self, "_firma_series_grafico", None) != firma:
+            self._firma_series_grafico = firma
+            self._encuadre_pendiente = True
+        if getattr(self, "_encuadre_pendiente", True):
+            self._encuadre_pendiente = False
+            self._encuadrar_grafico(pw, solo_mas_larga=True)
 
         # Posicionar textos de correlación en la parte alta del gráfico
         self._posicionar_textos_correlacion(pw)
@@ -6262,6 +6452,71 @@ class PestanaImagen(QWidget):
         pw.getViewBox().sigRangeChanged.connect(self._reposicionar_textos_corr)
 
     # Aliases para compatibilidad con todas las llamadas existentes
+    def _encuadrar_grafico(self, pw=None, solo_mas_larga: bool = True):
+        """Fija el rango visible del gráfico a partir de los datos dibujados.
+
+        `solo_mas_larga=True` usa la extensión de la serie con más años, que
+        es lo que se quiere al mezclar una serie flotante (años 0-200) con una
+        cronología fechada: la unión de ambas dejaría un hueco enorme y las
+        curvas quedarían aplastadas contra los bordes.
+
+        `solo_mas_larga=False` encuadra la unión de todo lo dibujado, para el
+        botón «Encuadrar todo».
+        """
+        if pw is None:
+            pw = getattr(self, "grafico_unif", None)
+        if pw is None:
+            return
+        tramos = []
+        for item in self._plot_items.values():
+            try:
+                if not item.isVisible():
+                    continue
+                x, y = item.getData()
+            except Exception:
+                continue
+            if x is None or len(x) == 0:
+                continue
+            x = np.asarray(x, dtype=float)
+            y = np.asarray(y, dtype=float) if y is not None else None
+            finitos = np.isfinite(x)
+            if not finitos.any():
+                continue
+            tramos.append((float(np.min(x[finitos])), float(np.max(x[finitos])),
+                           y[finitos] if y is not None else None))
+        if not tramos:
+            return
+
+        vb = pw.getViewBox()
+        if solo_mas_larga:
+            x0, x1, _ = max(tramos, key=lambda t: t[1] - t[0])
+        else:
+            x0 = min(t[0] for t in tramos)
+            x1 = max(t[1] for t in tramos)
+        if x1 <= x0:
+            x1 = x0 + 1.0
+        margen = (x1 - x0) * 0.02
+        vb.enableAutoRange(axis=vb.XAxis, enable=False)
+        vb.setXRange(x0 - margen, x1 + margen, padding=0)
+
+        # El eje Y se ajusta a lo que cae dentro de la ventana X elegida
+        ys = []
+        for a, b, y in tramos:
+            if y is None or b < x0 or a > x1:
+                continue
+            ys.append(y)
+        if ys:
+            todos = np.concatenate(ys)
+            todos = todos[np.isfinite(todos)]
+            if todos.size:
+                y0, y1 = float(todos.min()), float(todos.max())
+                if y1 <= y0:
+                    y1 = y0 + 1.0
+                m = (y1 - y0) * 0.05
+                vb.enableAutoRange(axis=vb.YAxis, enable=False)
+                vb.setYRange(y0 - m, y1 + m, padding=0)
+        self._posicionar_textos_correlacion(pw)
+
     def _actualizar_grafico_serie(self):
         self._actualizar_grafico_unificado()
 
@@ -6441,13 +6696,23 @@ class PestanaImagen(QWidget):
         for item in items:
             nombre = item.text()
             self.caminos_guardados.pop(nombre, None)
-            if nombre in self.vista.items_caminos_inactivos:
-                for p in self.vista.items_caminos_inactivos[nombre]["puntos"]:
-                    self.escena.removeItem(p)
-                for l in self.vista.items_caminos_inactivos[nombre]["lineas"]:
-                    self.escena.removeItem(l)
-                del self.vista.items_caminos_inactivos[nombre]
             self.lista_caminos.takeItem(self.lista_caminos.row(item))
+
+        # Redibujar TODOS los caminos inactivos restantes desde cero.
+        # cargar_caminos_inactivos limpia primero TODOS los items (puntos,
+        # líneas Y textos) y vuelve a dibujar solo los que quedan. Antes se
+        # hacía una eliminación manual que quitaba puntos y líneas pero NO
+        # las etiquetas de año (textos), por lo que el radio borrado seguía
+        # dejando rastros verdes en la imagen.
+        self.vista.cargar_caminos_inactivos(self.caminos_guardados)
+
+        # cargar_caminos_inactivos dibuja todo visible; re-aplicar la
+        # visibilidad según el check de cada radio para no "resucitar"
+        # radios que el usuario había ocultado.
+        for i in range(self.lista_caminos.count()):
+            it = self.lista_caminos.item(i)
+            visible = it.checkState() == Qt.CheckState.Checked
+            self.vista.toggle_camino_inactivo(it.text(), visible)
 
         self._guardar_estado()
         self._actualizar_grafico_rt()
@@ -6578,7 +6843,7 @@ class PestanaImagen(QWidget):
             "todas las mediciones existentes."
         )
         ayuda.setWordWrap(True)
-        ayuda.setStyleSheet("color: #888; font-style: italic;")
+        ayuda.setStyleSheet(f"color: {SECUNDARIO_QSS}; font-style: italic;")
         layout.addWidget(ayuda)
 
         # Spin box para override
@@ -6759,6 +7024,156 @@ class PestanaImagen(QWidget):
 
         return dpi, anio_datado, coords_px, saltos
 
+    def _escribir_pos(self, ruta, coords_px, saltos, dpi, anio_corteza, codigo):
+        """Escribe la medición en formato .pos (CooRecorder).
+
+        Las coordenadas internas están en píxeles de la imagen; el .pos las
+        guarda en MILÍMETROS (x_mm = x_px / pixeles_por_mm). El parser de
+        este programa vuelve a convertir mm→px con el DPI, así que el
+        archivo es re-importable aquí y compatible con CooRecorder.
+
+        Los "saltos" (gaps entre anillos) se codifican poniendo el punto del
+        salto en el MISMO renglón que el punto anterior, que es la convención
+        que lee `_parsear_pos`. Nota: los tipos finos de salto (EW/LW,
+        espacio, quiebre) se colapsan a "gap" en el .pos; la fidelidad total
+        de esos tipos vive en el estado JSON del programa.
+        """
+        ppm = dpi / MM_POR_PULGADA  # píxeles por mm
+        if ppm <= 0:
+            ppm = 1.0
+        lineas = [
+            "#DENDRO (formato de coordenadas compatible CooRecorder/Cybis)",
+            f"#Imagefile {os.path.basename(self.ruta_imagen_actual)}",
+            f"#DPI {dpi:.1f}",
+            "#Todas las coordenadas en milímetros (mm)",
+            "SCALE 1",
+        ]
+        if anio_corteza is not None:
+            lineas.append(f"#C DATED {int(anio_corteza)}")
+        lineas.append(f"#C Code {codigo}")
+
+        buffer_linea: list[str] = []
+        for i, (x_px, y_px) in enumerate(coords_px):
+            x_mm = x_px / ppm
+            y_mm = y_px / ppm
+            token = f"{x_mm:.4f},{y_mm:.4f}"
+            es_salto_i = bool(saltos[i]) if i < len(saltos) else False
+            if i > 0 and es_salto_i and buffer_linea:
+                # Salto/gap: se anexa al renglón anterior (i>0 en la línea)
+                buffer_linea.append(token)
+            else:
+                if buffer_linea:
+                    lineas.append(" ".join(buffer_linea))
+                buffer_linea = [token]
+        if buffer_linea:
+            lineas.append(" ".join(buffer_linea))
+
+        with open(ruta, "w", encoding="utf-8") as f:
+            f.write("\n".join(lineas) + "\n")
+
+    def _exportar_anomalias(self):
+        """Exporta las anomalías de un radio en formato DendroEventos:
+        matriz binaria con los AÑOS en la primera columna y una columna por
+        cada TIPO de anomalía presente, con valores 0/1 (1 = ese año tiene
+        ese tipo de anomalía). El nombre de archivo sugerido es el de la
+        serie.
+
+        Las filas cubren TODO el rango de años de la medición (no solo los
+        años con anomalía), para que el archivo sea una serie temporal
+        completa lista para análisis de eventos en R u otros programas.
+        """
+        opciones = []
+        if self.vista.anomalias:
+            opciones.append("Radio Actual (En progreso)")
+        for nombre, datos in self.caminos_guardados.items():
+            if datos.get("anomalias"):
+                opciones.append(nombre)
+        if not opciones:
+            return QMessageBox.information(
+                self, "Sin anomalías",
+                "No hay anomalías registradas en ningún radio.")
+
+        seleccion, ok = QInputDialog.getItem(
+            self, "Exportar anomalías (DendroEventos)",
+            "¿De qué radio exportar las anomalías?", opciones, 0, False)
+        if not ok or not seleccion:
+            return
+
+        if seleccion == "Radio Actual (En progreso)":
+            anomalias = dict(self.vista.anomalias)
+            codigo = self.input_codigo.text().strip() or "radio"
+            datos_med = self.datos_medidos
+        else:
+            anomalias = dict(self.caminos_guardados[seleccion].get("anomalias", {}))
+            codigo = seleccion
+            datos_med = self.caminos_guardados[seleccion].get("datos_medidos", [])
+
+        # Normalizar claves de año a int (al venir de JSON pueden ser str)
+        anomalias = {int(k): v for k, v in anomalias.items()}
+        if not anomalias:
+            return QMessageBox.information(
+                self, "Sin anomalías", "Ese radio no tiene anomalías.")
+
+        # Rango de años: completo desde la medición; si no hay datos
+        # medidos, usar solo el rango de las anomalías.
+        anios_medidos = sorted({int(d["anio"]) for d in datos_med}) if datos_med else []
+        if anios_medidos:
+            todos_anios = list(range(anios_medidos[0], anios_medidos[-1] + 1))
+        else:
+            a = sorted(anomalias.keys())
+            todos_anios = list(range(a[0], a[-1] + 1))
+
+        # Tipos presentes, en el orden de definición de TIPOS_ANOMALIA.
+        # Las columnas usan el NOMBRE legible del tipo (ej. "Fuego",
+        # "Frost ring"). Si DendroEventos espera otros encabezados, se
+        # ajusta fácil aquí.
+        presentes = set(anomalias.values())
+        tipos_cols = [(t, TIPOS_ANOMALIA[t][1]) for t in TIPOS_ANOMALIA
+                      if t in presentes]
+
+        ruta_sugerida = os.path.join(_ultima_carpeta(), f"{codigo}.csv")
+        ruta, fmt = QFileDialog.getSaveFileName(
+            self, "Exportar anomalías (DendroEventos)", ruta_sugerida,
+            "CSV separado por punto y coma (*.csv);;"
+            "Texto separado por tabulaciones (*.txt);;"
+            "Excel (*.xlsx)",
+            options=QFileDialog.Option.DontUseNativeDialog,
+        )
+        if not ruta:
+            return
+        ruta = _asegurar_extension(ruta, fmt)
+        _ultima_carpeta(ruta)
+
+        try:
+            import pandas as pd
+            filas = []
+            for anio in todos_anios:
+                tipo_anio = anomalias.get(anio)
+                fila = {"Año": anio}
+                for tipo_cod, tipo_nom in tipos_cols:
+                    fila[tipo_nom] = 1 if tipo_anio == tipo_cod else 0
+                filas.append(fila)
+            df = pd.DataFrame(filas)
+
+            ext = os.path.splitext(ruta)[1].lower()
+            if ext == ".xlsx":
+                _escribir_excel(df, ruta)
+            elif ext == ".txt":
+                df.to_csv(ruta, index=False, sep="\t")
+            else:
+                df.to_csv(ruta, index=False, sep=";")
+
+            cols_txt = ", ".join(nom for _, nom in tipos_cols)
+            QMessageBox.information(
+                self, "Éxito",
+                f"Anomalías exportadas (formato DendroEventos):\n{ruta}\n\n"
+                f"Años: {todos_anios[0]}–{todos_anios[-1]} "
+                f"({len(todos_anios)} filas)\n"
+                f"Columnas de evento (0/1): {cols_txt}")
+        except Exception as exc:
+            QMessageBox.critical(
+                self, "Error", f"No se pudo exportar:\n{exc}")
+
     # -------------------------------------------------------------------------
     # Persistencia (guardado automático en JSON oculto)
     # -------------------------------------------------------------------------
@@ -6783,9 +7198,13 @@ class PestanaImagen(QWidget):
                     "codigo": self.input_codigo.text(),
                 },
             }
-            with open(self._ruta_json(), "w") as f:
-                json.dump(datos, f)
-        except OSError as exc:
+            _js.guardar_json(self._ruta_json(), datos, indent=None)
+        except Exception as exc:
+            # Antes solo se atrapaba OSError. Este es el autoguardado del
+            # trabajo en curso y corre solo, sin que el usuario lo pida: si un
+            # dato no serializable se colara en `datos`, el TypeError subía y
+            # cortaba la acción que hubiera disparado el guardado. Que falle
+            # el autoguardado es malo, pero tumbar la medición en curso es peor.
             logger.warning("No se pudo guardar el estado: %s", exc)
 
     def _cargar_estado(self) -> bool:
@@ -6885,14 +7304,38 @@ class PestanaImagen(QWidget):
         # Diálogo de guardado para capturar ruta y guardar sidecar
         ruta, fmt = QFileDialog.getSaveFileName(
             self, "Guardar", ruta_sugerida,
-            "Formato Tucson (*.txt *.rwl);;Excel (*.xlsx);;CSV (*.csv)",
+            "Formato Tucson (*.txt *.rwl);;Excel (*.xlsx);;CSV (*.csv);;"
+            "CooRecorder POS (*.pos)",
             options=QFileDialog.Option.DontUseNativeDialog,
         )
         if not ruta:
             return
-            
+
+        # Garantizar la extensión según el filtro elegido (el diálogo no
+        # nativo no la agrega solo; sin ella, .xlsx/.pos no se reconocen).
+        ruta = _asegurar_extension(ruta, fmt)
         # Guardar la ruta elegida
         _ultima_carpeta(ruta)
+
+        # ── Exportación a .pos (CooRecorder) ──
+        # Solo coordenadas (en mm) + DPI + año de corteza, para compartir la
+        # medición e interoperar con CooRecorder u otros programas. Las
+        # anomalías y la info de EW/LW se exportan por separado.
+        if "*.pos" in fmt or ruta.lower().endswith(".pos"):
+            try:
+                anio_corteza = max((d["anio"] for d in datos), default=None)
+                dpi = self.vista.pixeles_por_mm * MM_POR_PULGADA
+                self._escribir_pos(ruta, coords_export, saltos_export,
+                                   dpi, anio_corteza, codigo)
+                QMessageBox.information(
+                    self, "Éxito",
+                    f"Medición exportada en formato .pos:\n{ruta}\n\n"
+                    f"Contiene las coordenadas de los anillos (en mm), el DPI "
+                    f"y el año de corteza. Las anomalías se exportan aparte.")
+            except Exception as exc:
+                QMessageBox.critical(
+                    self, "Error", f"No se pudo exportar .pos:\n{exc}")
+            return
         
         try:
             import pandas as pd
@@ -8086,6 +8529,7 @@ class PestanaImagen(QWidget):
         lay = QVBoxLayout(win)
 
         pw = pg.PlotWidget()
+        _gr.aplicar_a_pyqtgraph(pw)
         pw.showGrid(x=True, y=True, alpha=0.3)
         pw.setLabel("bottom", "Año")
         pw.setLabel("left",   "Intensidad (0-255)")
@@ -8291,7 +8735,7 @@ class PestanaImagen(QWidget):
         df = pd.DataFrame(data)
  
         if ext == ".xlsx":
-            df.to_excel(ruta, index=False)
+            _escribir_excel(df, ruta)
         elif ext == ".csv":
             # CSV chileno: separador ; y decimal con coma
             df.to_csv(ruta, index=False, sep=";", decimal=",",
@@ -8338,8 +8782,7 @@ class PestanaImagen(QWidget):
             pith_est = getattr(self, "_pith_estimacion", None)
             if pith_est:
                 datos.update(pith_est)
-            with open(ruta_s, "w", encoding="utf-8") as fh:
-                json.dump(datos, fh, ensure_ascii=False, indent=2)
+            _js.guardar_json(ruta_s, datos)
         except Exception as e:
             logger.warning("No se pudo guardar sidecar: %s", e)
 

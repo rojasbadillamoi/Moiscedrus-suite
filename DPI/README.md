@@ -1,10 +1,12 @@
 # DPI — Dendro Pixel Interface
 
-> Herramienta de escritorio de código abierto para la **medición interactiva de anillos de árboles** y **co-datación visual** de series dendrocronológicas.
+> Herramienta de escritorio de código abierto para **medir anillos de árboles**, **co-datar series** y **controlar la calidad del fechado**, desde la imagen escaneada hasta la cronología.
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![PyQt6](https://img.shields.io/badge/UI-PyQt6-green.svg)](https://riverbankcomputing.com/software/pyqt/)
+[![Versión](https://img.shields.io/badge/versión-2.3.0-orange.svg)](CHANGELOG.md)
+<!-- Tras publicar en Zenodo, pega aquí la insignia del DOI de concepto. -->
 
 ---
 
@@ -17,6 +19,10 @@
   - [Intensidad de Madera](#-intensidad-de-madera)
   - [Estimación de Médula Faltante](#-estimación-de-médula-faltante)
   - [Co-datación Visual](#-co-datación-visual)
+  - [Localizador de quiebres de datación](#-localizador-de-quiebres-de-datación)
+  - [Control de calidad tipo COFECHA](#-control-de-calidad-tipo-cofecha)
+  - [Cronologías](#-cronologías)
+  - [Unir y ordenar archivos](#-unir-y-ordenar-archivos)
 - [Instalación](#instalación)
 - [Uso rápido](#uso-rápido)
 - [Flujo de trabajo detallado](#flujo-de-trabajo-detallado)
@@ -26,13 +32,18 @@
 - [Configuración](#configuración)
 - [Compatibilidad con CooRecorder](#compatibilidad-con-coorecorder)
 - [Referencia científica](#referencia-científica)
+- [Cómo citar](#cómo-citar)
 - [Licencia](#licencia)
 
 ---
 
 ## Descripción
 
-DPI (Dendro Pixel Interface) es una aplicación de escritorio multiplataforma para la medición de ancho de anillos de árboles a partir de imágenes escaneadas de alta resolución. Combina un **visor interactivo de imágenes** con un conjunto completo de herramientas de edición, un **motor de detección automática** configurable por especie, cálculo de **intensidad de madera** (Blue Intensity, Red Intensity, Green Intensity) y un panel de **co-datación visual** basado en correlación de Pearson por ventana deslizante.
+DPI (Dendro Pixel Interface) es una aplicación de escritorio multiplataforma que cubre el flujo completo del trabajo dendrocronológico: medir, co-datar, verificar y construir la cronología, sin cambiar de programa.
+
+Combina un **visor interactivo de imágenes** con herramientas de edición y un **motor de detección automática** configurable por especie; cálculo de **intensidad de madera** (Blue, Red, Green Intensity); **co-datación visual** por correlación en ventana deslizante; un **localizador del año donde se rompe la datación**; **control de calidad compatible con COFECHA**; y construcción de **cronologías** con estadísticos de señal común.
+
+La pieza que distingue a DPI es el localizador de quiebres. COFECHA señala qué segmentos de 50 años son sospechosos y con qué desfase calzarían mejor; DPI responde la pregunta siguiente: **cuántos anillos hay que agregar o quitar, en qué dirección, y por cuáles años empezar a mirar**.
 
 El programa está pensado para investigadores en dendrocronología que trabajen con secciones transversales, tarugos o tablillas de madera. Las series exportadas son compatibles con el ecosistema estándar de herramientas dendrocronológicas (COFECHA, ARSTAN, CDendro, dplR, etc.).
 
@@ -205,6 +216,73 @@ El motor de búsqueda exhaustiva prueba sistemáticamente todas las combinacione
 
 ---
 
+### 🔎 Localizador de quiebres de datación
+
+Responde **en qué año se rompe el fechado**, no solo dónde baja la correlación.
+
+Trata el año del quiebre como el parámetro a estimar: para cada año candidato y cada desfase evalúa la partición completa de la serie y elige la que maximiza la correlación conjunta. Con sumas acumuladas cada partición se evalúa en tiempo constante, así que probar miles de hipótesis toma milisegundos.
+
+**Entrega tres cosas por separado**, porque cada una tiene su propia confiabilidad:
+
+- **Cuántos anillos** sobran o faltan, y con qué verbo: *insertar 3 anillos*, no «+3».
+- **En qué rango de años**, con un intervalo calculado en escala z de Fisher.
+- **Qué años revisar primero**, ordenados por lo estrecho que es cada uno en la cronología: un anillo ausente aparece donde el árbol casi no formó leño.
+
+**Contraste contra el azar.** La búsqueda prueba miles de configuraciones, así que siempre encuentra algo. DPI mide cuánto gana esa misma búsqueda en las otras series de la colección, que están fechadas, y solo se pronuncia si lo supera. Sobre cuatro especies: 0–11 % de falsos positivos y 78–100 % de detección.
+
+**Informe en prosa y perfil del quiebre.** El informe explica el diagnóstico en lenguaje corriente. El perfil grafica la correlación de la serie completa suponiendo el error en cada año: un pico angosto significa que el año está determinado; una meseta, que elegir uno sería falsa precisión.
+
+**Confiabilidad medida**, con errores introducidos en años conocidos sobre cuatro especies:
+
+| escenario | la zona contiene el año | signo correcto |
+|---|---|---|
+| 1 anillo ausente o falso | 92–100 % | 83–100 % |
+| 2–3 anillos del mismo tipo | 92–100 % | 67–100 % |
+| ausente + falso que se cancelan | 42–45 % | — |
+
+El último caso es un límite del método: si los errores se compensan, el desplazamiento neto es cero y ninguna partición lo revela. En esos casos el programa se calla en vez de inventar.
+
+---
+
+### ✅ Control de calidad tipo COFECHA
+
+Reproduce el informe de siete partes de COFECHA (Holmes 1983), implementado de forma independiente a partir de su artículo, del manual de la Dendrochronology Program Library y de la comparación con salidas reales.
+
+**Fidelidad medida** contra corridas reales, sobre tres colecciones:
+
+| conjunto | series | DPI | COFECHA |
+|---|---|---|---|
+| Ciprés | 69 | 0,5795 | 0,5793 |
+| Araucaria | 169 | 0,5722 | 0,5674 |
+| Lenga | 36 | 0,4565 | 0,4466 |
+
+El error medio por serie es 0,018. Con umbrales de decisión de 0,30 y 0,40 no hay ninguna discrepancia con COFECHA en las 238 series de las dos colecciones grandes.
+
+**Rendimiento:** 1600 series en 8,8 segundos. El análisis corre en segundo plano, con barra de progreso y botón de cancelar.
+
+---
+
+### 📈 Cronologías
+
+Construcción de cronologías `raw`, `standard` y `residual`, con cinco métodos de estandarización y tres de agregación.
+
+**Estadísticos de señal común**, con una distinción que suele pasarse por alto:
+
+- **Rbar entre árboles.** Dos radios del mismo árbol comparten el individuo, no solo el sitio. Contarlos como réplica independiente infla el Rbar, la EPS y la SSS. DPI separa las series por árbol y calcula el Rbar efectivo.
+- **SSS** además de EPS. La EPS compara contra una población infinita de árboles; la SSS, contra la colección que realmente tienes. Para decidir desde qué año usar la cronología, la segunda es la pregunta correcta.
+
+**Aviso de curvas de ajuste negativas.** Cuando el ajuste cruza cero o se acerca demasiado, el índice se dispara. DPI lo detecta, descarta la curva completa —como ARSTAN y dplR— y abre un diálogo con las cinco curvas superpuestas para elegir otro método, por grupo o por serie.
+
+---
+
+### 🔗 Unir y ordenar archivos
+
+Combina varios archivos Tucson en uno, con manejo de códigos duplicados.
+
+Incluye **ordenamiento por código dendrocronológico**, que lee `QLH107A` como tres cosas —sitio, número de árbol y radio— en vez de como una cadena. Ordenar alfabéticamente daría COS1, COS10, COS2. Sirve también para ordenar un archivo ya unido.
+
+---
+
 ## Instalación
 
 ### Requisitos del sistema
@@ -245,7 +323,14 @@ python main_anillos.py
 ## Uso rápido
 
 ```bash
-python main_anillos.py
+python3 run_dpi.py
+```
+
+En Linux, para que DPI aparezca en el menú de aplicaciones y su ícono salga en
+el dock —también en Wayland—, ejecuta una sola vez:
+
+```bash
+python3 instalar_lanzador_linux.py
 ```
 
 La aplicación detecta el tema claro u oscuro del sistema operativo en el primer lanzamiento. Puede alternarse en cualquier momento con el botón 🌓 de la barra superior. La preferencia se persiste entre sesiones.
@@ -307,6 +392,18 @@ En la barra superior:
 3. Confirmar con `Enter`. El año de médula se ajusta automáticamente.
 4. Para deshacer: `↩ Deshacer estimación`.
 
+### 6 bis. Guardar la estimación de médula
+
+El cálculo **no se guarda solo**. Tras marcar los puntos, pulsa `ENTER` o el
+botón **📐 Ver resultado** para abrir el cuadro con los métodos, el rango de
+incertidumbre y el botón de aplicar. Si cambias de herramienta con un cálculo
+pendiente, el programa pregunta antes de descartarlo.
+
+Con **📄 Guardar estimación** se exporta a un Excel aparte, con una hoja de
+resumen y otra con un anillo estimado por fila. **No entra en el `.rwl`**: ese
+archivo lleva anchos medidos, y meter anillos estimados contaminaría el
+cofechado.
+
 ### 7. Exportar
 
 1. Clic en `💾 Exportar`.
@@ -323,7 +420,22 @@ Para muestras con más de un radio (p. ej., sección transversal con radios A, B
 4. Los radios guardados se muestran superpuestos con colores distintos y pueden activarse/desactivarse individualmente desde la lista de radios.
 5. Cada radio se exporta de forma independiente.
 
-### 9. Co-datar
+### 9. Co-datar y verificar
+
+Con la serie y una cronología de referencia cargadas:
+
+1. **Ver cofechado actual** y la correlación móvil, para saber si hay problema
+   y de qué tipo: una caída que se recupera es error de datación; una que no
+   se recupera es otra cosa.
+2. **Buscar anillos faltantes o sobrantes.** Empieza con el máximo en 1 o 2.
+3. **Leer el informe antes que la tabla.** La tabla da años; el informe dice
+   cuántos anillos, en qué rango y con qué respaldo.
+4. **Mirar el perfil.** Si es una meseta, no te cases con el primer año.
+5. **Probar, no aplicar.** Ver el efecto en la correlación móvil.
+6. **Confirmar en el skeleton** antes de aplicar. La decisión final es visual.
+7. **Volver al control de calidad** para verificar que el segmento se limpió.
+
+### 9 bis. Co-datación visual (detalle)
 
 1. Ir a la pestaña `📊 Co-datación Visual`.
 2. `📂 Cargar serie` para cargar una o más series `.rwl`.
@@ -455,17 +567,28 @@ Diccionario JSON ubicado en el directorio del ejecutable. Ejemplo de entrada:
 
 ```
 .
-├── main_anillos.py          # Punto de entrada — ventana principal (DPI)
-├── modulo_medicion.py       # Visor interactivo, exportador, PestanaImagen
-├── modulo_codatacion.py     # Panel de co-datación visual y motor estadístico
-├── modulo_autodeteccion.py  # Detección automática de límites de anillos
-├── modulo_intensidad.py     # Cálculo de Blue/Red/Green Intensity
-├── modulo_pith.py           # Estimación de médula faltante (pith offset)
-├── constantes.py            # Configuración global centralizada
-├── estilos.py               # Hojas de estilo Qt (tema oscuro / claro)
-├── species_profiles.json    # Perfiles de especie para auto-detección
-├── requirements.txt         # Dependencias de Python
-└── LICENSE                  # GNU General Public License v3
+├── run_dpi.py                  # Lanzador con pantalla de inicio
+├── main_anillos.py             # Ventana principal
+├── modulo_medicion.py          # Visor interactivo, exportador, medición
+├── modulo_codatacion.py        # Co-datación, skeleton, cronologías, spline
+├── modulo_quiebres.py          # Localizador del año del quiebre
+├── modulo_cofecha.py           # Motor del control de calidad
+├── modulo_cofecha_nucleo.py    # Álgebra vectorizada del motor
+├── modulo_cofecha_salida.py    # Formato del informe de siete partes
+├── modulo_cofecha_ui.py        # Pestaña de control de calidad
+├── modulo_transformacion.py    # Transformaciones comunes de correlación
+├── modulo_unir.py              # Unión y ordenamiento de archivos
+├── modulo_autodeteccion.py     # Detección automática de límites
+├── modulo_intensidad.py        # Blue/Red/Green Intensity
+├── modulo_pith.py              # Estimación de médula faltante
+├── constantes.py               # Configuración global centralizada
+├── estilos.py                  # Hojas de estilo Qt
+├── instalar_lanzador_linux.py  # Lanzador de escritorio para Linux
+├── species_profiles.json       # Perfiles de especie
+├── requirements.txt            # Dependencias
+├── CHANGELOG.md                # Registro de cambios
+├── CITATION.cff                # Cómo citar este programa
+└── LICENSE.txt                 # GNU General Public License v3
 ```
 
 ---
@@ -508,6 +631,42 @@ DPI está diseñado para usarse junto a CooRecorder o como alternativa:
 El módulo de intensidad de madera está basado en:
 
 > Maxwell, J.T., Harley, G.L., Matheus, T.J., Van Aken, B.L., Au, T.F., & Robeson, S.M. (2017). *Blue intensity: A pilot study to develop a new proxy for reconstructing past climate from tree rings.* Dendrochronologia, 44, 1–7. https://doi.org/10.1016/j.dendro.2017.01.003
+
+---
+
+## Cómo citar
+
+Si usas DPI en un trabajo publicado, por favor cítalo. El archivo
+`CITATION.cff` trae los datos en formato legible por máquina, y GitHub muestra
+el botón **Cite this repository** a partir de él.
+
+<!-- Tras publicar en Zenodo, reemplaza XXXXXXX por el DOI de CONCEPTO,
+     que es el que apunta siempre a la versión más reciente. -->
+
+```
+Rojas-Badilla, M.E. (2026). DPI — Dendro Pixel Interface (v2.3.0).
+Zenodo. https://doi.org/10.5281/zenodo.XXXXXXX
+```
+
+### Sobre los métodos implementados
+
+DPI reimplementa procedimientos publicados. **No deriva del código fuente de
+ningún otro programa**: el control de calidad se construyó a partir del
+artículo de Holmes (1983), del manual de la Dendrochronology Program Library y
+de la comparación con salidas reales. Si tu trabajo se apoya en esos métodos,
+corresponde citar también las fuentes originales:
+
+- Holmes, R.L. (1983). Computer-assisted quality control in tree-ring dating
+  and measurement. *Tree-Ring Bulletin* 43: 69-78.
+- Cook, E.R. y Peters, K. (1981). The smoothing spline: a new approach to
+  standardizing forest interior tree-ring width series for dendroclimatic
+  studies. *Tree-Ring Bulletin* 41: 45-53.
+- Grissino-Mayer, H.D. (2001). Evaluating crossdating accuracy: a manual and
+  tutorial for the computer program COFECHA. *Tree-Ring Research* 57(2):
+  205-221.
+
+El paquete **dplR** se usó como referencia publicada para verificar
+equivalencias numéricas. DPI no incorpora su código.
 
 ---
 

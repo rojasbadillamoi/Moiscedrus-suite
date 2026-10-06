@@ -1,10 +1,11 @@
 """
-main_anillos.py — DendroAnillos
+main_anillos.py — Dendro Pixel Interface (DPI)
 Herramienta de medición de ancho de anillos y co-datación visual.
 
 Pestañas:
   📷 Imágenes y Medición  — visor de imágenes con herramientas de medición
-  📊 Co-datación Visual   — cofechado gráfico de series .rwl
+  🧭 Cronología           — generación de cronologías a partir de series .rwl
+  📊 Co-Datación          — cofechado estadístico de series contra cronología
 """
 
 import sys
@@ -20,9 +21,12 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtGui import QIcon
 
-from estilos import ESTILO_OSCURO, ESTILO_CLARO
+from constantes import (
+    APP_NOMBRE, APP_SIGLA, VERSION, icono_app, ruta_icono)
+from estilos import aplicar_tema, tema_del_sistema
 from modulo_medicion import PestanaImagen, ExportadorDendro
-from modulo_codatacion import PanelCodatacion
+from modulo_codatacion import (
+    PanelCodatacion, VentanaCronologia, VentanaSkeletonPlot)
 from modulo_unir import DialogoUnirRwl
 
 
@@ -35,27 +39,45 @@ class VentanaAnillos(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("DendroAnillos — Medición y Co-datación")
+        self.setWindowTitle(
+            f"{APP_NOMBRE} ({APP_SIGLA}) {VERSION} — Medición y Co-datación")
+        if ruta_icono():
+            self.setWindowIcon(icono_app())
         self.setGeometry(100, 100, 1400, 800)
         # Restaurar tema guardado (o detectar tema del sistema)
         _cfg = QSettings("MoiCedrus", "DendroAnillos")
         _saved = _cfg.value("tema_oscuro", None)
         if _saved is None:
-            # Detectar tema del sistema operativo
-            from PyQt6.QtGui import QPalette
-            _pal = QApplication.instance().palette()
-            _bg = _pal.color(_pal.ColorRole.Window).lightness()
-            self._modo_oscuro = _bg < 128  # fondo oscuro = tema oscuro
+            # Primera ejecución: arrancar con el tema del escritorio.
+            self._modo_oscuro = tema_del_sistema(QApplication.instance())
         else:
             self._modo_oscuro = _saved == "true" or _saved is True
         self.exportador = ExportadorDendro(self)
         self._aplicar_estilo()
         self._construir_ui()
+        self._restaurar_geometria()
+
+        # Atajo para maximizar/restaurar desde dentro del programa. El doble
+        # clic en la barra de título lo maneja el gestor de ventanas del
+        # sistema (GNOME), no la aplicación; este atajo funciona siempre,
+        # independiente de la configuración del escritorio.
+        from PyQt6.QtGui import QShortcut, QKeySequence
+        _sc_max = QShortcut(QKeySequence("F11"), self)
+        _sc_max.activated.connect(self._alternar_maximizada)
+
+    def _alternar_maximizada(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
 
     # ── UI ────────────────────────────────────────────────────────────────
 
     def _construir_ui(self):
         self._tabs = QTabWidget()
+        # Pestañas reordenables: el usuario puede arrastrarlas para cambiar su
+        # orden (p. ej. mover Cronología al final si lo prefiere).
+        self._tabs.setMovable(True)
         self.setCentralWidget(self._tabs)
 
         # ── Pestaña Imágenes y Medición ───────────────────────────────────
@@ -178,8 +200,91 @@ class VentanaAnillos(QMainWindow):
         self._tabs.addTab(panel_imagenes, "📷 Imágenes y Medición")
 
         # ── Pestaña Co-datación ───────────────────────────────────────────
+        # Se crea ANTES que la de Cronología porque la pestaña Cronología le
+        # pasa la cronología generada (set_cronologia_activa).
         self._tab_codatacion = PanelCodatacion(self)
-        self._tabs.addTab(self._tab_codatacion, "📊 Co-datación Visual")
+
+        # ── Pestaña Cronología ────────────────────────────────────────────
+        # La generación de cronologías es una tarea distinta de la
+        # co-datación, así que vive en su propia pestaña. Le pasamos el panel
+        # de co-datación como destino de la cronología activa.
+        self._tab_cronologia = VentanaCronologia(self._tab_codatacion, parent=self)
+        self._tabs.addTab(self._tab_cronologia, "🧭 Cronología")
+
+        self._tabs.addTab(self._tab_codatacion, "📊 Co-Datación")
+
+        # ── Pestaña Skeleton (cofechado visual) ───────────────────────────
+        # Banco de trabajo de cofechado con su propio selector de series.
+        # Puede importar/enviar series desde/hacia Co-Datación.
+        self._tab_skeleton = VentanaSkeletonPlot(self._tab_codatacion, parent=self)
+        self._tabs.addTab(self._tab_skeleton, "🦴 Skeleton")
+
+        # ── Pestaña COFECHA (control de calidad de la colección) ──────────
+        # Trabaja con la colección COMPLETA: es lo que permite construir el
+        # maestro excluyendo cada serie (leave-one-out) y obtener
+        # correlaciones comparables con las de COFECHA.
+        try:
+            from modulo_cofecha_ui import PestanaCofecha
+            self._tab_cofecha = PestanaCofecha(parent=self)
+            self._tabs.addTab(self._tab_cofecha, "📋 COFECHA")
+        except Exception as _e:
+            print("No se pudo cargar la pestaña COFECHA:", _e)
+        # El botón "Skeleton" de Co-Datación cambia a esta pestaña e importa
+        # (opcionalmente preseleccionando el par marcado).
+        self._tab_codatacion.ir_a_skeleton = self.ir_a_pestana_skeleton
+
+        # Restaurar el orden de pestañas guardado y persistir cambios futuros.
+        self._restaurar_orden_pestanas()
+        self._tabs.tabBar().tabMoved.connect(self._guardar_orden_pestanas)
+
+    def _guardar_orden_pestanas(self, *args):
+        """Guarda el orden actual de las pestañas (por su texto) para
+        restaurarlo la próxima vez que se abra el programa."""
+        orden = [self._tabs.tabText(i) for i in range(self._tabs.count())]
+        QSettings("MoiCedrus", "DendroAnillos").setValue(
+            "orden_pestanas", orden)
+
+    def _restaurar_orden_pestanas(self):
+        """Reordena las pestañas según el último orden guardado.
+
+        Importante: se usa removeTab + insertTab (que mueven la etiqueta, el
+        icono Y el contenido juntos), NO tabBar().moveTab con blockSignals.
+        Bloquear las señales del tabBar impide que QTabWidget sincronice el
+        contenido con la etiqueta, dejando el nombre de la pestaña en un lugar
+        pero su contenido en otro (muy confuso). Aquí se bloquea solo
+        currentChanged del propio QTabWidget para evitar parpadeos durante el
+        reordenamiento, sin afectar la sincronización etiqueta↔contenido.
+        """
+        guardado = QSettings("MoiCedrus", "DendroAnillos").value(
+            "orden_pestanas")
+        if not guardado:
+            return
+        self._tabs.blockSignals(True)
+        try:
+            for destino, texto in enumerate(guardado):
+                actual = next(
+                    (i for i in range(self._tabs.count())
+                     if self._tabs.tabText(i) == texto), None)
+                if actual is not None and actual != destino:
+                    w = self._tabs.widget(actual)
+                    icono = self._tabs.tabIcon(actual)
+                    txt = self._tabs.tabText(actual)
+                    self._tabs.removeTab(actual)
+                    self._tabs.insertTab(destino, w, icono, txt)
+        finally:
+            self._tabs.blockSignals(False)
+
+    def ir_a_pestana_skeleton(self, ref_nombre=None, flo_nombre=None):
+        """Cambia a la pestaña Skeleton, importa las series de Co-Datación y
+        preselecciona el par indicado (si lo hay)."""
+        if hasattr(self, "_tab_skeleton"):
+            self._tabs.setCurrentWidget(self._tab_skeleton)
+            self._tab_skeleton.preseleccionar_par(ref_nombre, flo_nombre)
+
+    def ir_a_pestana_cronologia(self):
+        """Cambia el foco a la pestaña de Cronología."""
+        if hasattr(self, "_tab_cronologia"):
+            self._tabs.setCurrentWidget(self._tab_cronologia)
 
     # ── Utilidad: Unir archivos .rwl ──────────────────────────────────────
 
@@ -203,9 +308,27 @@ class VentanaAnillos(QMainWindow):
             "tema_oscuro", str(self._modo_oscuro).lower())
 
     def closeEvent(self, event):
-        QSettings("MoiCedrus", "DendroAnillos").setValue(
-            "tema_oscuro", str(self._modo_oscuro).lower())
+        cfg = QSettings("MoiCedrus", "DendroAnillos")
+        cfg.setValue("tema_oscuro", str(self._modo_oscuro).lower())
+        # Recordar tamaño/posición y si quedó maximizada, para reabrir la
+        # ventana como el usuario la dejó (antes siempre volvía a 1400x800).
+        cfg.setValue("ventana_maximizada", self.isMaximized())
+        if not self.isMaximized():
+            cfg.setValue("ventana_geometria", self.saveGeometry())
         super().closeEvent(event)
+
+    def _restaurar_geometria(self):
+        """Restaura tamaño/posición y estado maximizado de la sesión previa."""
+        cfg = QSettings("MoiCedrus", "DendroAnillos")
+        geo = cfg.value("ventana_geometria")
+        if geo is not None:
+            try:
+                self.restoreGeometry(geo)
+            except Exception:
+                pass
+        maximizada = cfg.value("ventana_maximizada", False)
+        if maximizada is True or str(maximizada).lower() == "true":
+            self.showMaximized()
 
     def _aplicar_estilo(self):
         # Estilo extra que se concatena al global. Cubre dos bugs:
@@ -219,10 +342,10 @@ class VentanaAnillos(QMainWindow):
         #    Acá usamos PNGs base64 embebidos (10x7 px, triángulos) que
         #    Qt sí renderiza siempre correctamente.
         #
-        # 2) QCheckBox con `color:palette(buttonText)` se ve en negro en
-        #    Linux: el palette del sistema NO se actualiza cuando aplicamos
-        #    nuestro stylesheet, así que devuelve buttonText=black del tema
-        #    nativo. Forzar color blanco en modo oscuro, negro en claro.
+        # 2) QCheckBox con `color:palette(buttonText)` se veía negro sobre
+        #    fondo oscuro. La causa de fondo ya la arregla `aplicar_tema`,
+        #    que ahora sí actualiza la paleta junto con la hoja de estilos;
+        #    estas reglas quedan como refuerzo explícito.
         color_texto = "white" if self._modo_oscuro else "black"
         bg_btn = "#5a5a5a" if self._modo_oscuro else "#d0d0d0"
         bg_btn_hover = "#FF8C00"
@@ -274,8 +397,7 @@ class VentanaAnillos(QMainWindow):
         QCheckBox {{ color: {color_texto}; }}
         QLabel {{ color: {color_texto}; }}
         """
-        base = ESTILO_OSCURO if self._modo_oscuro else ESTILO_CLARO
-        QApplication.instance().setStyleSheet(base + estilo_extra)
+        aplicar_tema(QApplication.instance(), self._modo_oscuro, estilo_extra)
 
     # ── Imágenes ──────────────────────────────────────────────────────────
 
@@ -485,6 +607,16 @@ if __name__ == "__main__":
     logging.basicConfig(
         level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     app = QApplication(sys.argv)
+    app.setApplicationName(APP_SIGLA)
+    app.setApplicationDisplayName(APP_NOMBRE)
+    app.setApplicationVersion(VERSION)
+    if ruta_icono():
+        app.setWindowIcon(icono_app())
+    # Identificador de escritorio. En Wayland el compositor no puede leer el
+    # ícono desde la ventana como hacía X11: busca un archivo .desktop cuyo
+    # nombre coincida con este identificador y saca el ícono de ahí. Sin esta
+    # línea el ícono sale en la ventana pero no en el dock.
+    app.setDesktopFileName("moicedrus-dpi")
     _instalar_traduccion_espanol(app)
     ventana = VentanaAnillos()
     ventana.show()
